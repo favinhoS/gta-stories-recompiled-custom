@@ -46,6 +46,7 @@ public class LauncherActivity extends Activity implements MenuView.Host {
     private static final int PICK_LSFG_FOLDER = 4;
     private static final int PICK_GPU_DRIVER = 5; // [gpu-driver]
     private static final int SAVE_REPORT = 40; // [report]
+    private static final int EXPORT_LIBRARY = 41;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private FrameLayout root;
@@ -605,6 +606,15 @@ public class LauncherActivity extends Activity implements MenuView.Host {
                         + ". Inside the app's private folder. Uninstalling the app deletes them. Tap for the size of each "
                         + "part, the free space and how to move the disc image.")
                 .action(this::storageMenu)); // [storage]
+        about.add(new MenuView.Item("Export game library…")
+                .value(() -> libraryExportNote != null ? libraryExportNote
+                        : (GameFiles.bundledGame(this) ? "Library is built into the APK"
+                        : GameFiles.gameLibrary(this).isFile()
+                        ? "Copy selected game's compiled library"
+                        : "No compiled game library installed"))
+                .help("Exports a copy of the selected game's compiled .so library. The original stays in the app's private folder.")
+                .enabled(() -> !busy)
+                .action(this::pickLibraryExport));
     }
 
     /** [storage] The sizes dialog (StorageInfo): folders are walked on a thread, the dialog opens when they are known */
@@ -895,6 +905,10 @@ public class LauncherActivity extends Activity implements MenuView.Host {
             saveReport(uri);
             return;
         }
+        if (request == EXPORT_LIBRARY) {
+            exportGameLibrary(uri);
+            return;
+        }
         if (request == PICK_DISC)
             checkDisc(uri);
         else if (request == PICK_LIBRARY)
@@ -910,6 +924,78 @@ public class LauncherActivity extends Activity implements MenuView.Host {
     // ---- [report] the game's log and crash report (CrashReport.java) ---------------------------------------------------
 
     private String reportNote;
+    private String libraryExportNote;
+
+    private void pickLibraryExport() {
+        if (GameFiles.bundledGame(this)) {
+            libraryExportNote = "This build has its game library inside the APK";
+            refresh();
+            return;
+        }
+
+        File source = GameFiles.gameLibrary(this);
+        if (!source.isFile() || !source.canRead()) {
+            libraryExportNote = "No compiled game library is installed";
+            refresh();
+            return;
+        }
+
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_TITLE, source.getName());
+        startActivityForResult(i, EXPORT_LIBRARY);
+    }
+
+    private void exportGameLibrary(Uri uri) {
+        File source = GameFiles.gameLibrary(this);
+
+        if (GameFiles.bundledGame(this) || !source.isFile() || !source.canRead()) {
+            libraryExportNote = "No compiled game library available";
+            refresh();
+            return;
+        }
+
+        busy = true;
+        libraryExportNote = "Exporting game library…";
+        refresh();
+
+        new Thread(() -> {
+            long copied = 0;
+
+            try (InputStream in = new FileInputStream(source);
+                 OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+
+                if (out == null)
+                    throw new IOException("Could not open destination");
+
+                byte[] buffer = new byte[1024 * 1024];
+
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    out.write(buffer, 0, n);
+                    copied += n;
+                }
+
+                out.flush();
+
+                final long total = copied;
+                ui.post(() -> {
+                    busy = false;
+                    libraryExportNote = "Exported " + source.getName()
+                            + " (" + (total / (1024 * 1024)) + " MB)";
+                    refresh();
+                });
+
+            } catch (IOException | RuntimeException e) {
+                Log.w("vcs", "[library-export] " + e);
+                ui.post(() -> {
+                    busy = false;
+                    libraryExportNote = "Export failed: " + e.getMessage();
+                    refresh();
+                });
+            }
+        }, "library-export").start();
+    }
 
     private void reportMenu() {
         Dialogs.fit(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)

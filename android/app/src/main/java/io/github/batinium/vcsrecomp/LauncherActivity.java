@@ -36,6 +36,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import java.util.Map;
 
@@ -961,32 +963,51 @@ public class LauncherActivity extends Activity implements MenuView.Host {
         refresh();
 
         new Thread(() -> {
-            long copied = 0;
-
-            try (InputStream in = new FileInputStream(source);
-                 OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
-
-                if (out == null)
-                    throw new IOException("Could not open destination");
-
+            try {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 byte[] buffer = new byte[1024 * 1024];
 
-                for (int n; (n = in.read(buffer)) != -1;) {
-                    out.write(buffer, 0, n);
-                    copied += n;
+                try (InputStream in = new FileInputStream(source);
+                     OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+                    if (out == null)
+                        throw new IOException("Could not open destination");
+
+                    for (int n; (n = in.read(buffer)) != -1;) {
+                        digest.update(buffer, 0, n);
+                        out.write(buffer, 0, n);
+                    }
+
+                    out.flush();
                 }
 
-                out.flush();
+                final String originalHash = toHex(digest.digest());
+                final String exportedHash;
 
-                final long total = copied;
+                try (InputStream verify = getContentResolver().openInputStream(uri)) {
+                    if (verify == null)
+                        throw new IOException("Could not reopen exported file");
+
+                    MessageDigest check = MessageDigest.getInstance("SHA-256");
+                    byte[] verifyBuffer = new byte[1024 * 1024];
+
+                    for (int n; (n = verify.read(verifyBuffer)) != -1;)
+                        check.update(verifyBuffer, 0, n);
+
+                    exportedHash = toHex(check.digest());
+                }
+
+                final boolean matches = originalHash.equals(exportedHash);
+
                 ui.post(() -> {
                     busy = false;
-                    libraryExportNote = "Exported " + source.getName()
-                            + " (" + (total / (1024 * 1024)) + " MB)";
+                    libraryExportNote = (matches ? "SHA-256 OK — " : "HASH MISMATCH — ")
+                            + source.getName()
+                            + "\nOriginal: " + originalHash
+                            + "\nExported: " + exportedHash;
                     refresh();
                 });
 
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | RuntimeException | NoSuchAlgorithmException e) {
                 Log.w("vcs", "[library-export] " + e);
                 ui.post(() -> {
                     busy = false;
@@ -995,6 +1016,13 @@ public class LauncherActivity extends Activity implements MenuView.Host {
                 });
             }
         }, "library-export").start();
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder result = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes)
+            result.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        return result.toString();
     }
 
     private void reportMenu() {

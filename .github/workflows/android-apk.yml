@@ -1,0 +1,39 @@
+name: Android APK
+
+on:
+  push:
+    branches:
+      - feature/export-game-library
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Android build tools
+        run: python3 tools/android.py setup --yes --accept-licences
+
+      - name: Build debug APK
+        run: python3 tools/android.py apk --debug-key
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta-stories-android-apk
+          path: build/android/out/*.apk
+          if-no-files-found: error
+          retention-days: 14
